@@ -1,0 +1,107 @@
+# Builds the OpenSMS Android APK (Android 8.0+ / API 26+) on Ubuntu.
+
+name: 'Android APK (Android 8+)'
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android_apk:
+    name: 'Build Android Debug APK'
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 90
+
+    env:
+      JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ant autoconf automake ccache cmake g++ gcc git \
+            lbzip2 libbz2-dev libcairo2-dev libffi-dev libjpeg-dev \
+            libltdl-dev liblzma-dev libsqlite3-dev libssl-dev libtool \
+            m4 make ninja-build openjdk-17-jdk patch patchelf pkg-config \
+            python3 python3-dev python3-venv unzip wget zip zlib1g-dev
+
+      - name: Setup Rust (for pydantic-core)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Buildozer dependencies
+        working-directory: ./app
+        run: |
+          python -m pip install --upgrade pip setuptools wheel packaging
+          python -m pip install -r req_android.txt
+          buildozer --version || true
+
+      - name: Build Android 8+ APK
+        working-directory: ./app
+        run: |
+          buildozer -v android debug
+
+      - name: Verify built APK targets Android 8 (API 26)
+        run: |
+          python - <<'EOF'
+          import glob, struct, zipfile
+          apks = glob.glob("app/bin/*.apk")
+          assert apks, "No APK found in app/bin/"
+          apk = apks[0]
+          print("Built APK:", apk)
+          bad = []
+          with zipfile.ZipFile(apk) as z:
+              for n in z.namelist():
+                  if n.startswith("lib/") and n.endswith(".so"):
+                      data = z.read(n)
+                      if data[:4] != b"\x7fELF" or data[4] != 2:
+                          continue
+                      e_shoff = struct.unpack_from("<Q", data, 40)[0]
+                      e_shentsize = struct.unpack_from("<H", data, 58)[0]
+                      e_shnum = struct.unpack_from("<H", data, 60)[0]
+                      e_shstrndx = struct.unpack_from("<H", data, 62)[0]
+                      def sh(i):
+                          return struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+                      sstr = sh(e_shstrndx)
+                      sdata = data[sstr[4]:sstr[4] + sstr[5]]
+                      for i in range(e_shnum):
+                          s = sh(i)
+                          end = sdata.find(b"\x00", s[0])
+                          if sdata[s[0]:end] == b".note.android.ident":
+                              nd = data[s[4]:s[4] + s[5]]
+                              nsz, dsz, _ = struct.unpack_from("<III", nd, 0)
+                              desc_off = 12 + ((nsz + 3) & ~3)
+                              api = struct.unpack_from("<I", nd, desc_off)[0]
+                              print(f"  {n}: Android API {api}")
+                              if api > 26:
+                                  bad.append((n, api))
+          if bad:
+              raise SystemExit(f"ERROR: native libs require API > 26: {bad}")
+          print("OK: all native libraries are API <= 26")
+          EOF
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opensms-android8-apk
+          path: app/bin/*.apk
+          if-no-files-found: error
