@@ -80,6 +80,16 @@ class BaseMDNavigationItem(MDNavigationItem):
     icon = StringProperty()
     text = StringProperty()
 
+def _get_android_bar_height(bar_target):
+    PythonActivity = autoclass('org.kivy.android.PythonActivity')
+    resources = PythonActivity.mActivity.getResources()
+    resource_id = resources.getIdentifier(
+        f"{bar_target}_bar_height", "dimen", "android"
+    )
+    if resource_id > 0:
+        return int(max(resources.getDimensionPixelSize(resource_id), 0))
+    return 0
+
 class MainScreenBox(MDBoxLayout):
     top_pad = NumericProperty(0)
     bottom_pad = NumericProperty(0)
@@ -87,9 +97,14 @@ class MainScreenBox(MDBoxLayout):
         super().__init__(**kwargs)
         if platform == "android":
             try:
-                from android.display_cutout import get_height_of_bar
-                self.top_pad = int(get_height_of_bar('status'))
-                self.bottom_pad = int(get_height_of_bar('navigation'))
+                VERSION = autoclass('android.os.Build$VERSION')
+                if VERSION.SDK_INT >= 30:
+                    from android.display_cutout import get_height_of_bar
+                    self.top_pad = int(get_height_of_bar('status'))
+                    self.bottom_pad = int(get_height_of_bar('navigation'))
+                else:
+                    self.top_pad = _get_android_bar_height('status')
+                    self.bottom_pad = _get_android_bar_height('navigation')
             except Exception as e:
                 print(f"Failed android 15 padding: {e}")
                 self.top_pad = 32
