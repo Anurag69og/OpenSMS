@@ -55,6 +55,27 @@ jobs:
           python -m pip install -r req_android.txt
           buildozer --version || true
 
+      - name: Patch Buildozer to skip prerelease build-tools
+        run: |
+          python - <<'EOF'
+          import inspect
+          import buildozer.targets.android as m
+          path = inspect.getfile(m)
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+          old = "            build_tools_versions.append(parse(version))"
+          new = (
+              "            v = parse(version)\n"
+              "            if not v.is_prerelease and v.major <= 36:\n"
+              "                build_tools_versions.append(v)"
+          )
+          assert old in src, f"Pattern not found in {path}"
+          src = src.replace(old, new, 1)
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(src)
+          print(f"Patched {path} to use stable build-tools <= 36")
+          EOF
+
       - name: Build Android 8+ APK
         working-directory: ./app
         run: |
